@@ -18,8 +18,8 @@ class AppEventBus extends EventEmitter {
     this.emit('booking:cancelled', { booking, userId });
   }
 
-  emitPaymentAdded(payment, bookingId, userId) {
-    this.emit('payment:added', { payment, bookingId, userId });
+  emitPaymentAdded(payment, bookingId, userId, hall = null) {
+    this.emit('payment:added', { payment, bookingId, userId, hall });
   }
 
   emitPaymentDeleted(paymentId, bookingId, userId) {

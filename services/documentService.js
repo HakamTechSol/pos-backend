@@ -1,6 +1,7 @@
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
+const { PassThrough } = require('stream');
 const { Document, Booking, BookingItem, Payment, Hall, User } = require('../models');
 const AppError = require('../utils/AppError');
 const { formatCurrency, formatDateTime } = require('../utils/helpers');
@@ -14,10 +15,6 @@ class DocumentService {
 
     if (!booking) {
       throw new AppError('Booking not found', 404);
-    }
-
-    if (role === ROLES.OWNER && booking.hall.owner_id !== userId) {
-      throw new AppError('Not authorized to access this booking document', 403);
     }
 
     if (role === ROLES.MANAGER && booking.hall.manager_id !== userId && booking.hall.owner_id !== userId) {
@@ -55,15 +52,7 @@ class DocumentService {
 
     await this.assertBookingAccess(bookingId, userId, requestingUser.role);
 
-    const doc = await this.createPDF(documentData);
-
-    const document = await Document.create({
-      booking_id: bookingId,
-      document_type: type,
-      document_path: doc.path
-    });
-
-    return document;
+    return this.createPDFStream(documentData);
   }
 
   async generateAgreement(bookingId) {
@@ -85,12 +74,12 @@ class DocumentService {
       hall_name: booking.hall.name,
       hall_location: booking.hall.location || 'N/A',
       customer_name: booking.customer_name,
-      host_name: booking.host_name || 'N/A',
+      email: booking.email || 'N/A',
       phone: booking.phone,
       address: booking.address || 'N/A',
       event_date: booking.event_date,
-      event_type: booking.event_type.toUpperCase(),
-      event_time: booking.event_time || 'N/A',
+      event_start_time: booking.event_start_time,
+      event_end_time: booking.event_end_time,
       guest_count: booking.guest_count,
       items: booking.items || [],
       total_amount: booking.total_amount,
@@ -126,7 +115,6 @@ class DocumentService {
       payment_type: payment.payment_type.toUpperCase(),
       payment_method: payment.payment_method.toUpperCase(),
       payment_date: payment.payment_date,
-      reference_number: payment.reference_number || 'N/A',
       collected_by: payment.collectedBy.name,
       total_amount: payment.booking.total_amount,
       advance_amount: payment.booking.advance_amount,
@@ -156,11 +144,12 @@ class DocumentService {
       hall_name: booking.hall.name,
       hall_location: booking.hall.location || 'N/A',
       customer_name: booking.customer_name,
-      host_name: booking.host_name || 'N/A',
+      email: booking.email || 'N/A',
       phone: booking.phone,
       address: booking.address || 'N/A',
       event_date: booking.event_date,
-      event_type: booking.event_type.toUpperCase(),
+      event_start_time: booking.event_start_time,
+      event_end_time: booking.event_end_time,
       guest_count: booking.guest_count,
       items: booking.items || [],
       total_amount: booking.total_amount,
@@ -173,24 +162,18 @@ class DocumentService {
     };
   }
 
-  async createPDF(data) {
-    const uploadDir = path.join(__dirname, '../uploads/documents');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
+  createPDFStream(data) {
+    const safeTitle = String(data.title || 'Document').replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase();
+    const fileName = `${safeTitle}_${Date.now()}.pdf`;
 
-    const fileName = `${data.title.replace(/\s+/g, '_')}_${Date.now()}.pdf`;
-    const filePath = path.join(uploadDir, fileName);
-
+    const stream = new PassThrough();
     const doc = new PDFDocument({ margin: 50 });
 
-    doc.pipe(fs.createWriteStream(filePath));
-
+    doc.pipe(stream);
     this.drawTemplate(doc, data);
-
     doc.end();
 
-    return { path: filePath, fileName };
+    return { stream, fileName, bookingId: data.booking_id };
   }
 
   drawTemplate(doc, data) {
@@ -237,11 +220,11 @@ class DocumentService {
     this.drawLabeledLine(doc, 'Value', `Rs. ${formatCurrency(data.total_amount || data.amount || 0)}`, 320, y - lineGap, 228);
 
     y = this.drawLabeledLine(doc, 'Name of Booking Person', data.customer_name, left, y, 500);
-    y = this.drawLabeledLine(doc, 'Name of Host', data.host_name || 'N/A', left, y, 500);
-    y = this.drawDualLine(doc, 'Telephone Res', data.phone, 'Office', data.reference_number || 'N/A', left, y, 242, 206);
+    y = this.drawLabeledLine(doc, 'Email', data.email || 'N/A', left, y, 500);
+    y = this.drawDualLine(doc, 'Telephone Res', data.phone, 'Office', data.collected_by || 'N/A', left, y, 242, 206);
     y = this.drawLabeledLine(doc, 'Address', data.address || 'N/A', left, y, 500);
     y = this.drawDualLine(doc, 'Receipt No', data.receipt_number || data.invoice_number || `#${data.booking_id || data.payment_id}`, 'Date of Function', this.formatDate(data.event_date), left, y, 190, 258);
-    y = this.drawDualLine(doc, 'Day of Function', data.event_type || 'N/A', 'Time', this.formatTime(data.event_time), left, y, 190, 258);
+    y = this.drawDualLine(doc, 'Start Time', this.formatTime(data.event_start_time), 'End Time', this.formatTime(data.event_end_time), left, y, 190, 258);
 
     y += 8;
     y = this.drawSectionBadge(doc, 'PAYMENT SCHEDULE', left, y);

@@ -27,7 +27,7 @@ async function createAdmin() {
     // Insert new admin with pre-hashed password
     await connection.execute(
       "INSERT INTO users (email, password, name, phone, role) VALUES (?, ?, ?, ?, ?)",
-      ['admin@weddinghall.com', hash, 'Super Admin', '+92-300-1234567', 'super_admin']
+      ['admin@weddinghall.com', hash, 'Super Admin', '+92-300-1234567', 'admin']
     );
 
     console.log('Admin user created successfully!');

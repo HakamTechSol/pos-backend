@@ -1,7 +1,8 @@
 const { Payment, Booking, Hall, User, Notification, AuditLog } = require('../models');
 const { Op } = require('sequelize');
+const { sequelize } = require('../config/database');
 const AppError = require('../utils/AppError');
-const { NOTIFICATION_TYPES, ROLES } = require('../utils/constants');
+const { NOTIFICATION_TYPES, ROLES, getDataScope } = require('../utils/constants');
 const eventBus = require('./eventBus');
 
 const ENTITY_TYPES = {
@@ -18,23 +19,17 @@ const ACTIONS = {
 };
 
 class PaymentService {
-  calculateBookingStatus(booking, netPaid) {
+  calculateBookingStatus(booking) {
     const currentStatus = booking.status;
-    const totalAmount = parseFloat(booking.total_amount);
 
     if (currentStatus === 'completed' || currentStatus === 'cancelled') {
       return currentStatus;
     }
 
-    const minAdvance = totalAmount * 0.1;
-    if (netPaid >= minAdvance && netPaid < totalAmount) {
-      return 'confirmed';
-    }
-
     return 'pending';
   }
 
-  async createAuditLog(userId, action, entityType, entityId, oldValue = null, newValue = null) {
+  async createAuditLog(userId, action, entityType, entityId, oldValue = null, newValue = null, transaction = null) {
     try {
       await AuditLog.create({
         user_id: userId,
@@ -43,10 +38,26 @@ class PaymentService {
         entity_id: entityId,
         old_value: oldValue,
         new_value: newValue
-      });
+      }, { transaction });
     } catch (error) {
       console.error('Failed to create audit log:', error);
     }
+  }
+
+  canAccessBooking(role, userId, hall) {
+    if (role === ROLES.ADMIN) {
+      return true;
+    }
+    if (!hall) {
+      return false;
+    }
+    if (role === ROLES.OWNER) {
+      return hall.owner_id === userId;
+    }
+    if (role === ROLES.MANAGER) {
+      return hall.manager_id === userId;
+    }
+    return false;
   }
 
   async getAccessibleBooking(bookingId, userId, role) {
@@ -58,11 +69,7 @@ class PaymentService {
       throw new AppError('Booking not found', 404);
     }
 
-    if (role === ROLES.OWNER && booking.hall.owner_id !== userId) {
-      throw new AppError('Not authorized', 403);
-    }
-
-    if (role === ROLES.MANAGER && booking.hall.manager_id !== userId && booking.hall.owner_id !== userId) {
+    if (!this.canAccessBooking(role, userId, booking.hall)) {
       throw new AppError('Not authorized', 403);
     }
 
@@ -99,74 +106,90 @@ class PaymentService {
   async addPayment(paymentData, userId, role) {
     const booking = await this.getAccessibleBooking(paymentData.booking_id, userId, role);
 
-    if (booking.status === 'cancelled') {
-      throw new AppError('Cannot add payment to cancelled booking', 400);
-    }
+    const result = await sequelize.transaction(async (transaction) => {
+      const lockedBooking = await Booking.findByPk(booking.id, {
+        lock: transaction.LOCK.UPDATE,
+        transaction
+      });
 
-    if (paymentData.payment_type === 'refund') {
-      const maxRefund = parseFloat(booking.advance_amount);
-      if (paymentData.amount > maxRefund) {
-        throw new AppError(`Maximum refund amount is ${maxRefund}`, 400);
+      if (!lockedBooking) {
+        throw new AppError('Booking not found', 404);
       }
-    } else {
-      const maxPayment = parseFloat(booking.remaining_amount);
-      if (paymentData.amount > maxPayment) {
-        throw new AppError(`Payment exceeds remaining balance of ${maxPayment}`, 400);
-      }
-    }
 
-    const payment = await Payment.create({
-      ...paymentData,
-      created_by: userId
+      if (lockedBooking.status === 'cancelled') {
+        throw new AppError('Cannot add payment to cancelled booking', 400);
+      }
+
+      if (paymentData.payment_type === 'returned_money') {
+        const maxRefund = parseFloat(lockedBooking.advance_amount);
+        if (paymentData.amount > maxRefund) {
+          throw new AppError(`Maximum refund amount is ${maxRefund}`, 400);
+        }
+      } else {
+        const maxPayment = parseFloat(lockedBooking.remaining_amount);
+        if (paymentData.amount > maxPayment) {
+          throw new AppError(`Payment exceeds remaining balance of ${maxPayment}`, 400);
+        }
+      }
+
+      const payment = await Payment.create({
+        ...paymentData,
+        created_by: userId
+      }, { transaction });
+
+      await this.createAuditLog(
+        userId,
+        ACTIONS.CREATE,
+        ENTITY_TYPES.PAYMENT,
+        payment.id,
+        null,
+        {
+          booking_id: paymentData.booking_id,
+          amount: paymentData.amount,
+          payment_type: paymentData.payment_type,
+          payment_method: paymentData.payment_method
+        },
+        transaction
+      );
+
+      const totalPaid = await Payment.findAll({
+        where: {
+          booking_id: lockedBooking.id,
+          payment_type: { [Op.not]: 'returned_money' }
+        },
+        transaction
+      });
+
+      const totalRefunded = await Payment.findAll({
+        where: {
+          booking_id: lockedBooking.id,
+          payment_type: 'returned_money'
+        },
+        transaction
+      });
+
+      const paidAmount = totalPaid.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+      const refundedAmount = totalRefunded.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+      const netPaid = paidAmount - refundedAmount;
+
+      await lockedBooking.update({
+        advance_amount: netPaid,
+        remaining_amount: parseFloat(lockedBooking.total_amount) - netPaid
+      }, { transaction });
+
+      await Notification.create({
+        user_id: lockedBooking.created_by,
+        title: 'Payment Received',
+        message: `Payment of ${paymentData.amount} received for booking #${lockedBooking.id}`,
+        type: NOTIFICATION_TYPES.PAYMENT
+      }, { transaction });
+
+      return { payment, bookingId: lockedBooking.id };
     });
 
-    await this.createAuditLog(
-      userId,
-      ACTIONS.CREATE,
-      ENTITY_TYPES.PAYMENT,
-      payment.id,
-      null,
-      {
-        booking_id: paymentData.booking_id,
-        amount: paymentData.amount,
-        payment_type: paymentData.payment_type,
-        payment_method: paymentData.payment_method
-      }
-    );
+    eventBus.emitPaymentAdded(result.payment.toJSON(), result.bookingId, userId, booking.hall);
 
-    const totalPaid = await Payment.findAll({
-      where: {
-        booking_id: booking.id,
-        payment_type: { [Op.not]: 'refund' }
-      }
-    });
-
-    const totalRefunded = await Payment.findAll({
-      where: {
-        booking_id: booking.id,
-        payment_type: 'refund'
-      }
-    });
-
-    const paidAmount = totalPaid.reduce((sum, p) => sum + parseFloat(p.amount), 0);
-    const refundedAmount = totalRefunded.reduce((sum, p) => sum + parseFloat(p.amount), 0);
-    const netPaid = paidAmount - refundedAmount;
-
-    await booking.update({
-      advance_amount: netPaid,
-      remaining_amount: parseFloat(booking.total_amount) - netPaid
-    });
-
-    await Notification.create({
-      user_id: booking.created_by,
-      title: 'Payment Received',
-      message: `Payment of ${paymentData.amount} received for booking #${booking.id}`,
-      type: NOTIFICATION_TYPES.PAYMENT
-    });
-
-    eventBus.emitPaymentAdded(payment.toJSON(), booking.id, userId);
-
-    return this.getPaymentsByBooking(booking.id, userId, role);
+    return this.getPaymentsByBooking(result.bookingId, userId, role);
   }
 
   async deletePayment(paymentId, userId, role) {
@@ -180,11 +203,7 @@ class PaymentService {
 
     const booking = payment.booking;
 
-    if (role === ROLES.OWNER && booking.hall.owner_id !== userId) {
-      throw new AppError('Not authorized', 403);
-    }
-
-    if (role === ROLES.MANAGER && booking.hall.manager_id !== userId && booking.hall.owner_id !== userId) {
+    if (!this.canAccessBooking(role, userId, booking.hall)) {
       throw new AppError('Not authorized', 403);
     }
 
@@ -202,45 +221,70 @@ class PaymentService {
       booking_id: payment.booking_id
     };
 
-    await payment.destroy();
+    const result = await sequelize.transaction(async (transaction) => {
+      const lockedBooking = await Booking.findByPk(booking.id, {
+        lock: transaction.LOCK.UPDATE,
+        transaction
+      });
 
-    await this.createAuditLog(
-      userId,
-      ACTIONS.DELETE,
-      ENTITY_TYPES.PAYMENT,
-      paymentId,
-      paymentData
-    );
-
-    const totalPaid = await Payment.findAll({
-      where: {
-        booking_id: booking.id,
-        payment_type: { [Op.not]: 'refund' }
+      if (!lockedBooking) {
+        throw new AppError('Booking not found', 404);
       }
-    });
 
-    const totalRefunded = await Payment.findAll({
-      where: {
-        booking_id: booking.id,
-        payment_type: 'refund'
+      if (lockedBooking.status === 'completed') {
+        throw new AppError('Cannot delete payment from completed booking', 400);
       }
+
+      if (lockedBooking.status === 'cancelled') {
+        throw new AppError('Cannot delete payment from cancelled booking', 400);
+      }
+
+      await payment.destroy({ transaction });
+
+      await this.createAuditLog(
+        userId,
+        ACTIONS.DELETE,
+        ENTITY_TYPES.PAYMENT,
+        paymentId,
+        paymentData,
+        null,
+        transaction
+      );
+
+      const totalPaid = await Payment.findAll({
+        where: {
+          booking_id: lockedBooking.id,
+          payment_type: { [Op.not]: 'returned_money' }
+        },
+        transaction
+      });
+
+      const totalRefunded = await Payment.findAll({
+        where: {
+          booking_id: lockedBooking.id,
+          payment_type: 'returned_money'
+        },
+        transaction
+      });
+
+      const paidAmount = totalPaid.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+      const refundedAmount = totalRefunded.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+      const netPaid = paidAmount - refundedAmount;
+
+      const nextStatus = this.calculateBookingStatus(lockedBooking);
+
+      await lockedBooking.update({
+        advance_amount: netPaid,
+        remaining_amount: parseFloat(lockedBooking.total_amount) - netPaid,
+        status: nextStatus
+      }, { transaction });
+
+      return { hall_id: lockedBooking.hall_id, booking_id: lockedBooking.id };
     });
 
-    const paidAmount = totalPaid.reduce((sum, p) => sum + parseFloat(p.amount), 0);
-    const refundedAmount = totalRefunded.reduce((sum, p) => sum + parseFloat(p.amount), 0);
-    const netPaid = paidAmount - refundedAmount;
+    eventBus.emitPaymentDeleted(paymentId, result.booking_id, userId);
 
-    const nextStatus = this.calculateBookingStatus(booking, netPaid);
-
-    await booking.update({
-      advance_amount: netPaid,
-      remaining_amount: parseFloat(booking.total_amount) - netPaid,
-      status: nextStatus
-    });
-
-    eventBus.emitPaymentDeleted(paymentId, booking.id, userId);
-
-    return { message: 'Payment deleted successfully', hall_id: booking.hall_id, booking_id: booking.id };
+    return { message: 'Payment deleted successfully', hall_id: result.hall_id, booking_id: result.booking_id };
   }
 
   async getPaymentHistory(userId, role, options = {}) {
@@ -251,6 +295,7 @@ class PaymentService {
     const bookingInclude = {
         model: Booking,
         as: 'booking',
+        required: true,
         include: [
           { model: User, as: 'creator' },
           { model: Hall, as: 'hall', attributes: ['id', 'name', 'owner_id', 'manager_id'], required: true }
@@ -261,11 +306,7 @@ class PaymentService {
     if (to_date) where.payment_date = { ...where.payment_date, [Op.lte]: to_date };
     if (payment_type) where.payment_type = payment_type;
 
-    if (role === ROLES.OWNER) {
-      bookingInclude.include[1].where = { owner_id: userId };
-    } else if (role === ROLES.MANAGER) {
-      bookingInclude.include[1].where = { manager_id: userId };
-    }
+    bookingInclude.include[1].where = getDataScope({ id: userId, role });
 
     const { count, rows } = await Payment.findAndCountAll({
       where,
@@ -293,7 +334,7 @@ class PaymentService {
   async getPendingPayments(userId, role) {
     const where = {
       remaining_amount: { [Op.gt]: 0 },
-      status: { [Op.in]: ['pending', 'confirmed'] },
+      status: { [Op.in]: ['pending'] },
       event_date: { [Op.gte]: new Date() }
     };
 
@@ -301,11 +342,7 @@ class PaymentService {
       { model: Hall, as: 'hall', attributes: ['id', 'name', 'owner_id', 'manager_id'], required: true }
     ];
 
-    if (role === ROLES.OWNER) {
-      include[0].where = { owner_id: userId };
-    } else if (role === ROLES.MANAGER) {
-      include[0].where = { manager_id: userId };
-    }
+    include[0].where = getDataScope({ id: userId, role });
 
     const bookings = await Booking.findAll({
       where,

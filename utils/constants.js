@@ -1,9 +1,35 @@
 const ROLES = {
   OWNER: 'owner',
   MANAGER: 'manager',
-  HALL_OWNER: 'owner',
-  STAFF: 'manager',
-  SUPER_ADMIN: 'owner'
+  ADMIN: 'admin'
+};
+
+const isOwnerOrAdmin = (role) => role === ROLES.OWNER || role === ROLES.ADMIN;
+
+const isOwner = (role) => role === ROLES.OWNER;
+const isManager = (role) => role === ROLES.MANAGER;
+const isAdmin = (role) => role === ROLES.ADMIN;
+
+// Legacy roles from older database versions -> current roles
+const LEGACY_ROLE_MAP = {
+  super_admin: ROLES.ADMIN,
+  hall_owner: ROLES.OWNER,
+  staff: ROLES.MANAGER
+};
+
+const normalizeRole = (role) => LEGACY_ROLE_MAP[role] || role;
+
+// Returns a where-clause scoping records to what the user may access.
+// Admin sees everything system-wide.
+// Owner sees only their own halls/properties (properties.owner_id).
+// Manager sees only halls assigned to them (properties.manager_id).
+// For bookings/staff/payments, apply this scope to the joined properties
+// (Hall) association so records are scoped through the property relationship.
+const getDataScope = (user = {}) => {
+  if (isAdmin(user.role)) return {};
+  if (isOwner(user.role)) return { owner_id: user.id };
+  if (isManager(user.role)) return { manager_id: user.id };
+  return {};
 };
 
 const BOOKING_STATUS = {
@@ -15,7 +41,7 @@ const BOOKING_STATUS = {
 
 const BOOKING_STATE_MACHINE = {
   transitions: {
-    [BOOKING_STATUS.PENDING]: [BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.CANCELLED],
+    [BOOKING_STATUS.PENDING]: [BOOKING_STATUS.COMPLETED, BOOKING_STATUS.CANCELLED],
     [BOOKING_STATUS.CONFIRMED]: [BOOKING_STATUS.COMPLETED, BOOKING_STATUS.CANCELLED],
     [BOOKING_STATUS.COMPLETED]: [],
     [BOOKING_STATUS.CANCELLED]: []
@@ -45,8 +71,7 @@ const HALL_TYPES = {
 const PAYMENT_TYPES = {
   ADVANCE: 'advance',
   PARTIAL: 'partial',
-  FINAL: 'final',
-  REFUND: 'refund'
+  RETURNED_MONEY: 'returned_money'
 };
 
 const PAYMENT_METHODS = {
@@ -104,6 +129,12 @@ const HALL_TYPE_LABELS = {
 
 module.exports = {
   ROLES,
+  isOwnerOrAdmin,
+  isOwner,
+  isManager,
+  isAdmin,
+  normalizeRole,
+  getDataScope,
   BOOKING_STATUS,
   BOOKING_STATE_MACHINE,
   EVENT_TYPES,

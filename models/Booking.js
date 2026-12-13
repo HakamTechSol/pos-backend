@@ -30,6 +30,10 @@ const Booking = sequelize.define('Booking', {
     type: DataTypes.STRING(20),
     allowNull: false
   },
+  email: {
+    type: DataTypes.STRING(255),
+    allowNull: true
+  },
   address: {
     type: DataTypes.TEXT,
     allowNull: true
@@ -40,11 +44,19 @@ const Booking = sequelize.define('Booking', {
   },
   event_type: {
     type: DataTypes.ENUM('day', 'night'),
-    allowNull: false
+    allowNull: true
   },
   event_time: {
     type: DataTypes.TIME,
     allowNull: true
+  },
+  event_start_time: {
+    type: DataTypes.TIME,
+    allowNull: false
+  },
+  event_end_time: {
+    type: DataTypes.TIME,
+    allowNull: false
   },
   guest_count: {
     type: DataTypes.INTEGER,

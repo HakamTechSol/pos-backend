@@ -4,6 +4,7 @@ const { Booking, Hall, Payment, User } = require('../models');
 const { authenticate } = require('../middleware/auth');
 const { Op } = require('sequelize');
 const { escapeLike } = require('../utils/helpers');
+const { getDataScope } = require('../utils/constants');
 
 router.use(authenticate);
 
@@ -40,21 +41,17 @@ router.get('/', async (req, res, next) => {
       model: Hall,
       as: 'hall',
       attributes: ['id', 'name', 'property_type', 'address', 'owner_id', 'manager_id'],
+      where: getDataScope({ id: userId, role }),
       required: true
     };
-
-    if (role === 'owner') {
-      hallInclude.where = { owner_id: userId };
-    } else if (role === 'manager') {
-      hallInclude.where = { manager_id: userId };
-    }
 
     if (!type || type === 'bookings') {
       const bookingWhere = {
         [Op.or]: [
           { customer_name: { [Op.like]: `%${safeQuery}%` } },
           { phone: { [Op.like]: `%${safeQuery}%` } },
-          { host_name: { [Op.like]: `%${safeQuery}%` } }
+          { host_name: { [Op.like]: `%${safeQuery}%` } },
+          { email: { [Op.like]: `%${safeQuery}%` } }
         ]
       };
 
@@ -69,12 +66,7 @@ router.get('/', async (req, res, next) => {
     }
 
     if (!type || type === 'halls') {
-      const hallWhere = {};
-      if (role === 'owner') {
-        hallWhere.owner_id = userId;
-      } else if (role === 'manager') {
-        hallWhere.manager_id = userId;
-      }
+      const hallWhere = getDataScope({ id: userId, role });
       hallWhere[Op.or] = [
         { name: { [Op.like]: `%${safeQuery}%` } },
         { address: { [Op.like]: `%${safeQuery}%` } }

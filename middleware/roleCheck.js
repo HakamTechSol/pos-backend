@@ -20,8 +20,8 @@ const checkRole = (...allowedRoles) => {
   };
 };
 
-const requireOwner = checkRole(ROLES.OWNER);
+const requireOwner = checkRole(ROLES.OWNER, ROLES.ADMIN);
 const requireManager = checkRole(ROLES.MANAGER);
-const requireOwnerOrManager = checkRole(ROLES.OWNER, ROLES.MANAGER);
+const requireOwnerOrManager = checkRole(ROLES.OWNER, ROLES.MANAGER, ROLES.ADMIN);
 
 module.exports = { checkRole, requireOwner, requireManager, requireOwnerOrManager };

@@ -22,7 +22,7 @@ const Payment = sequelize.define('Payment', {
     allowNull: false
   },
   payment_type: {
-    type: DataTypes.ENUM('advance', 'partial', 'final', 'refund'),
+    type: DataTypes.ENUM('advance', 'partial', 'returned_money'),
     allowNull: false
   },
   payment_method: {
@@ -32,14 +32,6 @@ const Payment = sequelize.define('Payment', {
   payment_date: {
     type: DataTypes.DATEONLY,
     allowNull: false
-  },
-  reference_number: {
-    type: DataTypes.STRING(100),
-    allowNull: true
-  },
-  notes: {
-    type: DataTypes.TEXT,
-    allowNull: true
   },
   created_by: {
     type: DataTypes.INTEGER,

@@ -29,7 +29,7 @@ const User = sequelize.define('User', {
     allowNull: true
   },
   role: {
-    type: DataTypes.ENUM('owner', 'manager'),
+    type: DataTypes.ENUM('owner', 'manager', 'admin'),
     defaultValue: 'manager',
     allowNull: false
   },
@@ -41,6 +41,14 @@ const User = sequelize.define('User', {
     type: DataTypes.INTEGER,
     defaultValue: 0,
     allowNull: false
+  },
+  created_by: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  owner_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true
   }
 }, {
   tableName: 'users',
@@ -86,6 +94,12 @@ const User = sequelize.define('User', {
     },
     {
       fields: ['is_active']
+    },
+    {
+      fields: ['created_by']
+    },
+    {
+      fields: ['owner_id']
     }
   ]
 });

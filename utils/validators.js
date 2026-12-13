@@ -5,8 +5,15 @@ const registerSchema = Joi.object({
   password: Joi.string().min(8).required(),
   name: Joi.string().min(2).max(255).required(),
   phone: Joi.string().max(20).allow(null, ''),
-  role: Joi.string().valid('manager').default('manager')
+  role: Joi.string().valid('manager', 'admin', 'owner').default('manager')
 });
+
+const updateUserSchema = Joi.object({
+  name: Joi.string().min(2).max(255),
+  email: Joi.string().email(),
+  phone: Joi.string().max(20).allow(null, ''),
+  role: Joi.string().valid('manager', 'admin', 'owner')
+}).min(1);
 
 const loginSchema = Joi.object({
   email: Joi.string().email().required(),
@@ -34,7 +41,7 @@ const staffSchema = Joi.object({
   joining_date: Joi.date().iso().required(),
   email: Joi.string().email().allow(null, ''),
   phone: Joi.string().max(30).required(),
-  password: Joi.string().min(8).required(),
+  password: Joi.string().min(8).optional(),
   salary: Joi.number().min(0).required(),
   staff_type: Joi.string().valid(
     'waiter',
@@ -48,7 +55,8 @@ const staffSchema = Joi.object({
     'sound_staff',
     'event_coordinator'
   ).required(),
-  assigned_hall_id: Joi.number().integer().allow(null)
+  assigned_hall_id: Joi.number().integer().allow(null),
+  address: Joi.string().allow(null, '')
 });
 
 const staffUpdateSchema = Joi.object({
@@ -59,7 +67,6 @@ const staffUpdateSchema = Joi.object({
   joining_date: Joi.date().iso(),
   email: Joi.string().email().allow(null, ''),
   phone: Joi.string().max(30),
-  password: Joi.string().min(8),
   salary: Joi.number().min(0),
   staff_type: Joi.string().valid(
     'waiter',
@@ -73,7 +80,8 @@ const staffUpdateSchema = Joi.object({
     'sound_staff',
     'event_coordinator'
   ),
-  assigned_hall_id: Joi.number().integer().allow(null)
+  assigned_hall_id: Joi.number().integer().allow(null),
+  address: Joi.string().allow(null, '')
 }).min(1);
 
 const bookingItemSchema = Joi.object({
@@ -84,43 +92,54 @@ const bookingItemSchema = Joi.object({
   total_price: Joi.number().min(0).required()
 });
 
+const eventTimePattern = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+const validateEventTimes = (value, helpers) => {
+  if (value.event_start_time && value.event_end_time && value.event_end_time <= value.event_start_time) {
+    return helpers.message({ custom: 'End time must be after start time' });
+  }
+  return value;
+};
+
 const bookingSchema = Joi.object({
   hall_id: Joi.number().integer().required(),
   customer_name: Joi.string().min(2).max(255).required(),
   host_name: Joi.string().max(255).allow(null, ''),
+  email: Joi.string().email().allow(null, ''),
   phone: Joi.string().max(20).required(),
   address: Joi.string().allow(null, ''),
   event_date: Joi.date().iso().required(),
-  event_type: Joi.string().valid('day', 'night').required(),
-  event_time: Joi.string().pattern(/^([01]\d|2[0-3]):([0-5]\d)$/).allow(null, ''),
+  event_start_time: Joi.string().pattern(eventTimePattern).required(),
+  event_end_time: Joi.string().pattern(eventTimePattern).required(),
   guest_count: Joi.number().integer().min(0).default(0),
+  advance_amount: Joi.number().min(0).default(0),
   notes: Joi.string().allow(null, ''),
   items: Joi.array().items(bookingItemSchema).default([])
-});
+}).custom(validateEventTimes, 'event time ordering');
 
 const updateBookingSchema = Joi.object({
   hall_id: Joi.number().integer(),
   customer_name: Joi.string().min(2).max(255),
   host_name: Joi.string().max(255).allow(null, ''),
+  email: Joi.string().email().allow(null, ''),
   phone: Joi.string().max(20),
   address: Joi.string().allow(null, ''),
   event_date: Joi.date().iso(),
-  event_type: Joi.string().valid('day', 'night'),
-  event_time: Joi.string().pattern(/^([01]\d|2[0-3]):([0-5]\d)$/).allow(null, ''),
+  event_start_time: Joi.string().pattern(eventTimePattern),
+  event_end_time: Joi.string().pattern(eventTimePattern),
   guest_count: Joi.number().integer().min(0),
-  status: Joi.string().valid('pending', 'confirmed', 'completed', 'cancelled'),
+  advance_amount: Joi.number().min(0),
+  status: Joi.string().valid('pending', 'completed', 'cancelled'),
   notes: Joi.string().allow(null, ''),
   items: Joi.array().items(bookingItemSchema)
-});
+}).custom(validateEventTimes, 'event time ordering');
 
 const paymentSchema = Joi.object({
   booking_id: Joi.number().integer().required(),
   amount: Joi.number().min(0).required(),
-  payment_type: Joi.string().valid('advance', 'partial', 'final', 'refund').required(),
+  payment_type: Joi.string().valid('advance', 'partial', 'returned_money').required(),
   payment_method: Joi.string().valid('cash', 'bank_transfer', 'card', 'other').default('cash'),
-  payment_date: Joi.date().iso().required(),
-  reference_number: Joi.string().max(100).allow(null, ''),
-  notes: Joi.string().allow(null, '')
+  payment_date: Joi.date().iso().required()
 });
 
 const validate = (schema) => {
@@ -138,8 +157,41 @@ const validate = (schema) => {
   };
 };
 
+const serviceSchema = Joi.object({
+  name: Joi.string().min(2).max(255).required(),
+  service_type: Joi.string().valid(
+    'venue_rent',
+    'guest_count',
+    'entry_package',
+    'stage_decoration',
+    'sound_system',
+    'catering',
+    'custom'
+  ).default('custom'),
+  description: Joi.string().allow(null, ''),
+  price: Joi.number().min(0).required(),
+  status: Joi.string().valid('active', 'inactive').default('active')
+});
+
+const serviceUpdateSchema = Joi.object({
+  name: Joi.string().min(2).max(255),
+  service_type: Joi.string().valid(
+    'venue_rent',
+    'guest_count',
+    'entry_package',
+    'stage_decoration',
+    'sound_system',
+    'catering',
+    'custom'
+  ),
+  description: Joi.string().allow(null, ''),
+  price: Joi.number().min(0),
+  status: Joi.string().valid('active', 'inactive')
+}).min(1);
+
 module.exports = {
   registerSchema,
+  updateUserSchema,
   loginSchema,
   resetUserPasswordSchema,
   hallSchema,
@@ -148,5 +200,7 @@ module.exports = {
   bookingSchema,
   updateBookingSchema,
   paymentSchema,
+  serviceSchema,
+  serviceUpdateSchema,
   validate
 };

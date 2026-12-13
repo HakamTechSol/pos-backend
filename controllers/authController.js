@@ -1,13 +1,28 @@
 const authService = require('../services/authService');
-const { logActivity } = require('../middleware/logger');
+const AppError = require('../utils/AppError');
+const { ROLES } = require('../utils/constants');
 
 class AuthController {
   async register(req, res, next) {
     try {
-      const adminUserId = req.user?.id;
-      const result = await authService.register(req.body, adminUserId);
-      await logActivity(req, 'register', 'user', result.user.id);
-      
+      const { role = ROLES.MANAGER } = req.body;
+      const currentUser = req.user;
+
+      if (role === ROLES.OWNER && currentUser.role !== ROLES.ADMIN) {
+        throw new AppError('Only admin can create owner accounts', 403);
+      }
+
+      if (role === ROLES.ADMIN && currentUser.role !== ROLES.ADMIN) {
+        throw new AppError('Only admin can create admin accounts', 403);
+      }
+
+      if (role === ROLES.MANAGER && currentUser.role !== ROLES.OWNER) {
+        throw new AppError('Only owner can create manager accounts', 403);
+      }
+
+      const ownerId = role === ROLES.MANAGER ? currentUser.id : null;
+
+      const result = await authService.register(req.body, currentUser.id, ownerId);
       res.status(201).json({
         success: true,
         message: 'Registration successful',
@@ -47,6 +62,21 @@ class AuthController {
     }
   }
 
+  async updateProfile(req, res, next) {
+    try {
+      const { name, phone } = req.body;
+      const user = await authService.updateProfile(req.user.id, { name, phone });
+
+      res.json({
+        success: true,
+        message: 'Profile updated successfully',
+        data: user
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async changePassword(req, res, next) {
     try {
       const { oldPassword, newPassword } = req.body;
@@ -63,7 +93,7 @@ class AuthController {
 
   async getAllUsers(req, res, next) {
     try {
-      const result = await authService.getAllUsers(req.query);
+      const result = await authService.getAllUsers(req.query, req.user.id, req.user.role);
       
       res.json({
         success: true,
@@ -120,8 +150,6 @@ class AuthController {
   async deleteUser(req, res, next) {
     try {
       const result = await authService.deleteUser(req.params.id, req.user.id);
-      await logActivity(req, 'delete', 'user', req.params.id);
-      
       res.json({
         success: true,
         message: result.message

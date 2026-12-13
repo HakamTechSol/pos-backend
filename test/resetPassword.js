@@ -1,6 +1,6 @@
-const { sequelize } = require('./config/database');
+const { sequelize } = require('../config/database');
 const bcrypt = require('bcryptjs');
-const User = require('./models/User');
+const User = require('../models/User');
 
 async function resetPassword() {
   try {
@@ -11,10 +11,13 @@ async function resetPassword() {
     
     if (admin) {
       admin.password = 'admin123';
+      admin.role = 'admin';
+      admin.is_active = true;
       await admin.save();
       console.log('Password reset successfully!');
       console.log('Email: admin@weddinghall.com');
       console.log('Password: admin123');
+      console.log('Role: admin');
     } else {
       console.log('Admin user not found. Creating new admin...');
       await User.create({
@@ -22,7 +25,7 @@ async function resetPassword() {
         password: 'admin123',
         name: 'Super Admin',
         phone: '+92-300-1234567',
-        role: 'super_admin'
+        role: 'admin'
       });
       console.log('Admin user created!');
     }

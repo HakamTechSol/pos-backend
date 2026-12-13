@@ -81,12 +81,18 @@ const Staff = sequelize.define('Staff', {
     type: DataTypes.ENUM('active', 'inactive'),
     allowNull: false,
     defaultValue: 'active'
+  },
+  deletedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'deleted_at'
   }
 }, {
   tableName: 'staff',
+  paranoid: true,
+  deletedAt: 'deleted_at',
   createdAt: 'created_at',
   updatedAt: 'updated_at',
-  paranoid: false,
   hooks: {
     beforeCreate: async (staff) => {
       if (staff.password) {

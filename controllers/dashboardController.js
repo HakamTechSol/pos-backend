@@ -1,6 +1,6 @@
 const { Booking, Hall, Payment, User } = require('../models');
 const { Op, fn, col, literal } = require('sequelize');
-const { ROLES } = require('../utils/constants');
+const { ROLES, isOwnerOrAdmin, getDataScope } = require('../utils/constants');
 
 class DashboardController {
   constructor() {
@@ -15,25 +15,13 @@ class DashboardController {
     const where = {};
     const include = [{ model: Hall, as: 'hall', attributes: ['id', 'name', 'owner_id', 'manager_id'], required: true }];
 
-    if (role === ROLES.OWNER) {
-      include[0].where = { owner_id: userId };
-    } else if (role === ROLES.MANAGER) {
-      include[0].where = { manager_id: userId };
-    }
+    include[0].where = getDataScope({ id: userId, role });
 
     return { where, include };
   }
 
   buildHallWhere(userId, role) {
-    if (role === ROLES.OWNER) {
-      return { owner_id: userId };
-    }
-
-    if (role === ROLES.MANAGER) {
-      return { manager_id: userId };
-    }
-
-    return {};
+    return getDataScope({ id: userId, role });
   }
 
   async getRevenueSummary(userId, role) {
@@ -60,7 +48,7 @@ class DashboardController {
           'COALESCE',
           fn(
             'SUM',
-            literal("CASE WHEN `Payment`.`payment_type` = 'refund' THEN -`Payment`.`amount` ELSE `Payment`.`amount` END")
+            literal("CASE WHEN `Payment`.`payment_type` = 'returned_money' THEN -`Payment`.`amount` ELSE `Payment`.`amount` END")
           ),
           0
         ),
@@ -93,7 +81,9 @@ class DashboardController {
       };
 
       const [totalUsers, totalHalls, totalBookings, todayBookings, upcomingBookings, completedBookings, pendingAmountRow, totalRevenue] = await Promise.all([
-        role === ROLES.OWNER ? User.count({ where: { deleted_at: null } }) : Promise.resolve(0),
+        isOwnerOrAdmin(role)
+          ? User.count({ where: { deleted_at: null, ...(role === ROLES.OWNER ? { owner_id: userId } : {}) } })
+          : Promise.resolve(0),
         Hall.count({ where: hallWhere }),
         Booking.count({
           where: {
@@ -116,7 +106,7 @@ class DashboardController {
           where: {
             ...where,
             event_date: { [Op.gte]: today },
-            status: { [Op.in]: ['pending', 'confirmed'] }
+            status: { [Op.in]: ['pending'] }
           },
           include,
           distinct: true
@@ -132,7 +122,7 @@ class DashboardController {
         Booking.findOne({
           where: {
             ...where,
-            status: { [Op.in]: ['pending', 'confirmed'] }
+            status: { [Op.in]: ['pending'] }
           },
           include,
           attributes: [[fn('COALESCE', fn('SUM', col('remaining_amount')), 0), 'total']],
@@ -190,7 +180,7 @@ class DashboardController {
         revenueByDate[date].total_bookings++;
         revenueByDate[date].total_amount += parseFloat(booking.total_amount);
         revenueByDate[date].advance_amount += parseFloat(booking.advance_amount);
-        if (['pending', 'confirmed'].includes(booking.status)) {
+        if (['pending'].includes(booking.status)) {
           revenueByDate[date].pending_amount += parseFloat(booking.remaining_amount);
         }
       });
@@ -301,7 +291,7 @@ class DashboardController {
           total_amount: bookings.reduce((sum, b) => sum + parseFloat(b.total_amount), 0),
           advance_amount: bookings.reduce((sum, b) => sum + parseFloat(b.advance_amount), 0),
           pending_amount: bookings
-            .filter((b) => ['pending', 'confirmed'].includes(b.status))
+            .filter((b) => ['pending'].includes(b.status))
             .reduce((sum, b) => sum + parseFloat(b.remaining_amount), 0)
         });
       }

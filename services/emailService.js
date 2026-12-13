@@ -1,7 +1,5 @@
 class EmailService {
   async sendEmail(to, subject, html) {
-    console.log(`[Email Service] Sending email to: ${to}`);
-    console.log(`[Email Service] Subject: ${subject}`);
     return {
       success: true,
       message: 'Email service is a placeholder. Configure nodemailer in production.',
@@ -18,7 +16,8 @@ class EmailService {
       <table>
         <tr><td>Hall:</td><td>${booking.hall_name}</td></tr>
         <tr><td>Date:</td><td>${booking.event_date}</td></tr>
-        <tr><td>Type:</td><td>${booking.event_type}</td></tr>
+        <tr><td>Start Time:</td><td>${booking.event_start_time || 'N/A'}</td></tr>
+        <tr><td>End Time:</td><td>${booking.event_end_time || 'N/A'}</td></tr>
         <tr><td>Total:</td><td>Rs. ${booking.total_amount}</td></tr>
         <tr><td>Advance:</td><td>Rs. ${booking.advance_amount}</td></tr>
         <tr><td>Remaining:</td><td>Rs. ${booking.remaining_amount}</td></tr>

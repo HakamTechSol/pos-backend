@@ -2,7 +2,7 @@ const { Hall, Booking, User, AuditLog } = require('../models');
 const { Op } = require('sequelize');
 const eventBus = require('./eventBus');
 const AppError = require('../utils/AppError');
-const { ROLES } = require('../utils/constants');
+const { ROLES, getDataScope } = require('../utils/constants');
 
 const ENTITY_TYPES = {
   HALL: 'hall'
@@ -31,11 +31,7 @@ class HallService {
   }
 
   buildAccessWhere(userId, role) {
-    if (role === ROLES.OWNER) {
-      return { owner_id: userId };
-    }
-
-    return { manager_id: userId };
+    return getDataScope({ id: userId, role });
   }
 
   async ensureManagerBelongsToOwner(managerId, ownerId) {
@@ -141,9 +137,9 @@ class HallService {
     return hall;
   }
 
-  async updateHall(hallId, updateData, userId) {
+  async updateHall(hallId, updateData, userId, role) {
     const hall = await Hall.findOne({
-      where: { id: hallId, owner_id: userId }
+      where: { id: hallId, ...this.buildAccessWhere(userId, role) }
     });
 
     if (!hall) {
@@ -155,7 +151,7 @@ class HallService {
     if (updateData.name && updateData.name !== hall.name) {
       const existingHall = await Hall.findOne({
         where: {
-          owner_id: userId,
+          owner_id: hall.owner_id,
           name: updateData.name,
           id: { [Op.ne]: hallId }
         }
@@ -190,9 +186,9 @@ class HallService {
     return hall;
   }
 
-  async deleteHall(hallId, userId) {
+  async deleteHall(hallId, userId, role) {
     const hall = await Hall.findOne({
-      where: { id: hallId, owner_id: userId }
+      where: { id: hallId, ...this.buildAccessWhere(userId, role) }
     });
 
     if (!hall) {
@@ -202,7 +198,7 @@ class HallService {
     const activeBookings = await Booking.count({
       where: {
         hall_id: hallId,
-        status: { [Op.in]: ['pending', 'confirmed'] },
+        status: { [Op.in]: ['pending'] },
         event_date: { [Op.gte]: new Date() }
       }
     });
@@ -226,7 +222,18 @@ class HallService {
     return { message: 'Venue deleted successfully' };
   }
 
-  async checkAvailability(hallId, date, excludeBookingId = null) {
+  async checkAvailability(hallId, date, userId, role, excludeBookingId = null) {
+    const hall = await Hall.findOne({
+      where: {
+        id: hallId,
+        ...this.buildAccessWhere(userId, role)
+      }
+    });
+
+    if (!hall) {
+      throw new AppError('Not authorized to access this venue', 403);
+    }
+
     const where = {
       hall_id: hallId,
       event_date: date,
@@ -246,7 +253,8 @@ class HallService {
         existingBooking: {
           id: booking.id,
           customer_name: booking.customer_name,
-          event_type: booking.event_type,
+          event_start_time: booking.event_start_time,
+          event_end_time: booking.event_end_time,
           status: booking.status
         }
       };
@@ -276,7 +284,7 @@ class HallService {
       where: {
         hall_id: hallId,
         event_date: { [Op.gte]: today },
-        status: { [Op.in]: ['pending', 'confirmed'] }
+        status: { [Op.in]: ['pending'] }
       }
     });
     const completedBookings = await Booking.count({

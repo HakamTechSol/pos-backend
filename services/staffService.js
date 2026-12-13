@@ -1,5 +1,7 @@
 const { Staff, Hall, User, AuditLog } = require('../models');
+const { Op } = require('sequelize');
 const AppError = require('../utils/AppError');
+const { ROLES, isOwnerOrAdmin, getDataScope } = require('../utils/constants');
 
 class StaffService {
   async createAuditLog(userId, action, entityId, newValue = null, oldValue = null) {
@@ -17,10 +19,34 @@ class StaffService {
     }
   }
 
-  async getAllStaff(ownerId, options = {}) {
-    const { assigned_hall_id, staff_type } = options;
+  // Tenant scoping for a single staff record.
+  // Admin is unscoped. Owner may only access staff on halls they own.
+  // Manager may only access staff on halls assigned to them (owner-equivalent).
+  canAccessStaff(role, userId, staff) {
+    if (role === ROLES.ADMIN) return true;
+    const hall = staff && staff.assignedHall;
+    if (!hall) return false;
+    if (role === ROLES.OWNER) return hall.owner_id === userId;
+    if (role === ROLES.MANAGER) return hall.manager_id === userId;
+    return false;
+  }
+
+  // Hall must belong to the requester's tenant before staff can be assigned to it.
+  // Admin: any hall. Owner: own halls. Manager: halls they manage.
+  async getAssignableHall(hallId, userId, role) {
+    const where = role === ROLES.ADMIN
+      ? { id: hallId }
+      : role === ROLES.MANAGER
+        ? { id: hallId, manager_id: userId }
+        : { id: hallId, owner_id: userId };
+    return Hall.findOne({ where });
+  }
+
+  async getAllStaff(userId, role, options = {}) {
+    const { assigned_hall_id, staff_type, includeDeleted } = options;
     const where = {};
-    const hallWhere = { owner_id: ownerId };
+    const scope = getDataScope({ id: userId, role });
+    const hasHallScope = Object.keys(scope).length > 0;
 
     if (assigned_hall_id) {
       where.assigned_hall_id = assigned_hall_id;
@@ -30,15 +56,23 @@ class StaffService {
       where.staff_type = staff_type;
     }
 
+    const showDeletedOnly = String(includeDeleted) === 'true' && isOwnerOrAdmin(role);
+    if (showDeletedOnly) {
+      where.deleted_at = { [Op.ne]: null };
+    } else {
+      where.deleted_at = null;
+    }
+
     return Staff.findAll({
       where,
+      paranoid: !showDeletedOnly,
       include: [
         {
           model: Hall,
           as: 'assignedHall',
           attributes: ['id', 'name'],
-          where: hallWhere,
-          required: false
+          where: hasHallScope ? scope : undefined,
+          required: hasHallScope
         },
         {
           model: User,
@@ -50,17 +84,20 @@ class StaffService {
     });
   }
 
-  async getStaffById(staffId, ownerId) {
+  async getStaffById(staffId, userId, role) {
+    const where = { id: staffId };
+    if (role !== ROLES.ADMIN) {
+      where.deleted_at = null;
+    }
+
     const staff = await Staff.findOne({
-      where: {
-        id: staffId,
-        created_by: ownerId
-      },
+      where,
+      paranoid: false,
       include: [
         {
           model: Hall,
           as: 'assignedHall',
-          attributes: ['id', 'name', 'owner_id'],
+          attributes: ['id', 'name', 'owner_id', 'manager_id'],
           required: false
         },
         {
@@ -75,17 +112,16 @@ class StaffService {
       throw new AppError('Staff member not found', 404);
     }
 
+    if (!this.canAccessStaff(role, userId, staff)) {
+      throw new AppError('Not authorized to access this staff member', 403);
+    }
+
     return staff;
   }
 
-  async createStaff(data, ownerId) {
+  async createStaff(data, userId, role) {
     if (data.assigned_hall_id) {
-      const hall = await Hall.findOne({
-        where: {
-          id: data.assigned_hall_id,
-          owner_id: ownerId
-        }
-      });
+      const hall = await this.getAssignableHall(data.assigned_hall_id, userId, role);
 
       if (!hall) {
         throw new AppError('Assigned hall not found', 404);
@@ -94,11 +130,12 @@ class StaffService {
 
     const staff = await Staff.create({
       ...data,
+      password: data.password || 'STAFF_NO_LOGIN_' + Date.now(),
       assigned_hall_id: data.assigned_hall_id || null,
-      created_by: ownerId
+      created_by: userId
     });
 
-    await this.createAuditLog(ownerId, 'create', staff.id, {
+    await this.createAuditLog(userId, 'create', staff.id, {
       name: staff.name,
       staff_type: staff.staff_type,
       assigned_hall_id: staff.assigned_hall_id
@@ -107,17 +144,14 @@ class StaffService {
     return staff;
   }
 
-  async updateStaff(staffId, data, ownerId) {
+  async updateStaff(staffId, data, userId, role) {
     const staff = await Staff.findOne({
-      where: {
-        id: staffId,
-        created_by: ownerId
-      },
+      where: { id: staffId, deleted_at: null },
       include: [
         {
           model: Hall,
           as: 'assignedHall',
-          attributes: ['id', 'owner_id'],
+          attributes: ['id', 'owner_id', 'manager_id'],
           required: false
         }
       ]
@@ -127,13 +161,12 @@ class StaffService {
       throw new AppError('Staff member not found', 404);
     }
 
+    if (!this.canAccessStaff(role, userId, staff)) {
+      throw new AppError('Not authorized to update this staff member', 403);
+    }
+
     if (data.assigned_hall_id) {
-      const hall = await Hall.findOne({
-        where: {
-          id: data.assigned_hall_id,
-          owner_id: ownerId
-        }
-      });
+      const hall = await this.getAssignableHall(data.assigned_hall_id, userId, role);
 
       if (!hall) {
         throw new AppError('Assigned hall not found', 404);
@@ -154,15 +187,15 @@ class StaffService {
     };
 
     const updateData = { ...data };
+    delete updateData.password;
     if (updateData.assigned_hall_id === '') updateData.assigned_hall_id = null;
-    if (!updateData.password) delete updateData.password;
 
     await staff.update({
       ...updateData,
       assigned_hall_id: updateData.assigned_hall_id ?? staff.assigned_hall_id
     });
 
-    await this.createAuditLog(ownerId, 'update', staff.id, {
+    await this.createAuditLog(userId, 'update', staff.id, {
       ...updateData,
       assigned_hall_id: updateData.assigned_hall_id ?? null
     }, oldValue);
@@ -170,14 +203,14 @@ class StaffService {
     return staff;
   }
 
-  async deleteStaff(staffId, ownerId) {
+  async toggleStaffStatus(staffId, userId, role) {
     const staff = await Staff.findOne({
-      where: { id: staffId },
+      where: { id: staffId, deleted_at: null },
       include: [
         {
           model: Hall,
           as: 'assignedHall',
-          attributes: ['id', 'owner_id'],
+          attributes: ['id', 'owner_id', 'manager_id'],
           required: false
         }
       ]
@@ -187,7 +220,37 @@ class StaffService {
       throw new AppError('Staff member not found', 404);
     }
 
-    if (staff.assignedHall && staff.assignedHall.owner_id !== ownerId) {
+    if (!this.canAccessStaff(role, userId, staff)) {
+      throw new AppError('Not authorized to update this staff member', 403);
+    }
+
+    const nextStatus = staff.status === 'active' ? 'inactive' : 'active';
+    await staff.update({ status: nextStatus });
+
+    await this.createAuditLog(userId, 'toggle_status', staff.id, { now_status: nextStatus });
+
+    return staff;
+  }
+
+  async deleteStaff(staffId, userId, role) {
+    const staff = await Staff.findOne({
+      where: { id: staffId },
+      paranoid: false,
+      include: [
+        {
+          model: Hall,
+          as: 'assignedHall',
+          attributes: ['id', 'owner_id', 'manager_id'],
+          required: false
+        }
+      ]
+    });
+
+    if (!staff) {
+      throw new AppError('Staff member not found', 404);
+    }
+
+    if (!this.canAccessStaff(role, userId, staff)) {
       throw new AppError('Not authorized to delete this staff member', 403);
     }
 
@@ -198,9 +261,42 @@ class StaffService {
     };
 
     await staff.destroy();
-    await this.createAuditLog(ownerId, 'delete', staffId, null, oldValue);
+    await this.createAuditLog(userId, 'delete', staffId, null, oldValue);
 
     return { message: 'Staff deleted successfully' };
+  }
+
+  async restoreStaff(staffId, userId, role) {
+    const staff = await Staff.findOne({
+      where: { id: staffId },
+      paranoid: false,
+      include: [
+        {
+          model: Hall,
+          as: 'assignedHall',
+          attributes: ['id', 'owner_id', 'manager_id'],
+          required: false
+        }
+      ]
+    });
+
+    if (!staff) {
+      throw new AppError('Staff member not found', 404);
+    }
+
+    if (!this.canAccessStaff(role, userId, staff)) {
+      throw new AppError('Not authorized to restore this staff member', 403);
+    }
+
+    if (!staff.deleted_at) {
+      throw new AppError('Staff member is not deleted', 400);
+    }
+
+    await Staff.restore({ where: { id: staffId }, paranoid: false });
+    await staff.reload();
+    await this.createAuditLog(userId, 'restore', staffId, { restored: true });
+
+    return staff;
   }
 }
 

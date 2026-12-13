@@ -1,8 +1,5 @@
 class WhatsAppService {
   async sendMessage(phone, message) {
-    console.log(`[WhatsApp API] Sending message to ${phone}`);
-    console.log(`[WhatsApp API] Message: ${message}`);
-    
     return {
       success: true,
       message: 'WhatsApp integration is a placeholder',
@@ -18,8 +15,8 @@ Your booking has been confirmed!
 
 Hall: ${booking.hall_name}
 Date: ${booking.event_date}
-Time: ${booking.event_type.toUpperCase()}
-Event: ${booking.event_time || 'N/A'}
+Start Time: ${booking.event_start_time || 'N/A'}
+End Time: ${booking.event_end_time || 'N/A'}
 
 Total Amount: Rs. ${booking.total_amount}
 Advance Paid: Rs. ${booking.advance_amount}

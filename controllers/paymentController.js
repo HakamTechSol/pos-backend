@@ -1,5 +1,4 @@
 const paymentService = require('../services/paymentService');
-const { logActivity } = require('../middleware/logger');
 
 class PaymentController {
   async getPaymentsByBooking(req, res, next) {
@@ -18,8 +17,6 @@ class PaymentController {
   async addPayment(req, res, next) {
     try {
       const result = await paymentService.addPayment(req.body, req.user.id, req.user.role);
-      await logActivity(req, 'create', 'payment', result.payments[0]?.id);
-      
       if (req.io) {
         const hallId = result.booking?.hall_id;
         const bookingId = result.booking?.id;

@@ -9,6 +9,8 @@ const Document = require('./Document');
 const Upload = require('./Upload');
 const AuditLog = require('./AuditLog');
 const Notification = require('./Notification');
+const Setting = require('./Setting');
+const Service = require('./Service');
 
 User.hasMany(Property, { foreignKey: 'owner_id', as: 'ownedProperties' });
 Property.belongsTo(User, { foreignKey: 'owner_id', as: 'owner' });
@@ -63,5 +65,7 @@ module.exports = {
   Document,
   Upload,
   AuditLog,
-  Notification
+  Notification,
+  Setting,
+  Service
 };

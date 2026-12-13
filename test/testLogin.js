@@ -1,6 +1,6 @@
-const { sequelize } = require('./config/database');
+const { sequelize } = require('../config/database');
 const bcrypt = require('bcryptjs');
-const User = require('./models/User');
+const User = require('../models/User');
 
 async function testLogin() {
   try {
@@ -8,13 +8,13 @@ async function testLogin() {
     console.log('Database connected');
 
     const demoUsers = [
-      ['admin@weddinghall.com', 'admin123', 'Super Admin', 'super_admin'],
-      ['owner@weddinghall.com', 'owner123', 'Hall Owner', 'hall_owner'],
-      ['staff@weddinghall.com', 'staff123', 'Staff Member', 'staff']
+      ['admin@weddinghall.com', 'admin123', 'Super Admin', 'admin'],
+      ['owner@weddinghall.com', 'owner123', 'Hall Owner', 'owner'],
+      ['manager@weddinghall.com', 'manager123', 'Manager', 'manager']
     ];
 
     for (const [email, password, name, role] of demoUsers) {
-      let user = await User.findOne({ where: { email } });
+      let user = await User.scope('all').findOne({ where: { email } });
 
       if (!user) {
         console.log(`Creating missing user: ${email}`);

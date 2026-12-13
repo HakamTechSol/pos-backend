@@ -2,7 +2,7 @@ const { User, AuditLog, Staff, Hall } = require('../models');
 const { Op } = require('sequelize');
 const { generateToken, generateRefreshToken, verifyToken } = require('../utils/helpers');
 const AppError = require('../utils/AppError');
-const { ROLES } = require('../utils/constants');
+const { ROLES, normalizeRole } = require('../utils/constants');
 
 const ENTITY_TYPES = {
   USER: 'user'
@@ -33,27 +33,42 @@ class AuthService {
     }
   }
 
-  async ensureSingleOwner(excludeUserId = null) {
-    const where = { role: ROLES.OWNER };
-    if (excludeUserId) {
-      where.id = { [Op.ne]: excludeUserId };
-    }
-
-    const existingOwner = await User.findOne({ where });
-    if (existingOwner) {
-      throw new AppError('Only one owner is allowed in the system', 400);
-    }
-  }
-
-  async register(userData, adminUserId = null) {
+  async register(userData, adminUserId = null, ownerId = null) {
     const existingUser = await User.findOne({ where: { email: userData.email } });
     if (existingUser) {
       throw new AppError('Email already registered', 400);
     }
 
+    const role = userData.role || ROLES.MANAGER;
+    const creator = adminUserId ? await User.scope('all').findByPk(adminUserId) : null;
+    if (!creator) {
+      throw new AppError('Authentication required to create user', 401);
+    }
+
+    if (role === ROLES.OWNER) {
+      if (creator.role !== ROLES.ADMIN) {
+        throw new AppError('Only admin can create owner accounts', 403);
+      }
+    } else if (role === ROLES.ADMIN) {
+      if (creator.role !== ROLES.ADMIN) {
+        throw new AppError('Only admin can create admin accounts', 403);
+      }
+    } else {
+      if (creator.role !== ROLES.OWNER) {
+        throw new AppError('Only owner can create manager accounts', 403);
+      }
+      ownerId = ownerId || creator.id;
+    }
+
+    const safeUserData = { ...userData };
+    delete safeUserData.created_by;
+    delete safeUserData.owner_id;
+
     const user = await User.create({
-      ...userData,
-      role: ROLES.MANAGER
+      ...safeUserData,
+      role,
+      created_by: adminUserId,
+      owner_id: ownerId
     });
 
     await this.createAuditLog(
@@ -61,11 +76,11 @@ class AuthService {
       ACTIONS.CREATE,
       ENTITY_TYPES.USER,
       user.id,
-      { email: user.email, role: user.role, name: user.name }
+      { email: user.email, role: user.role, name: user.name, owner_id: ownerId }
     );
 
     return {
-      user: user.toJSON()
+      user: { ...user.toJSON(), role }
     };
   }
 
@@ -83,6 +98,12 @@ class AuthService {
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
       throw new AppError('Invalid email or password', 401);
+    }
+
+    const normalizedRole = normalizeRole(user.role);
+    if (normalizedRole !== user.role) {
+      user.role = normalizedRole;
+      await user.save();
     }
 
     await this.createAuditLog(
@@ -116,6 +137,33 @@ class AuthService {
     return user;
   }
 
+  async updateProfile(userId, { name, phone }) {
+    const user = await User.findByPk(userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    const updates = {};
+    if (name !== undefined) updates.name = name;
+    if (phone !== undefined) updates.phone = phone;
+
+    if (Object.keys(updates).length === 0) {
+      return user.toJSON();
+    }
+
+    await user.update(updates);
+
+    await this.createAuditLog(
+      userId,
+      ACTIONS.UPDATE,
+      ENTITY_TYPES.USER,
+      userId,
+      updates
+    );
+
+    return user.toJSON();
+  }
+
   async changePassword(userId, oldPassword, newPassword) {
     const user = await User.scope('all').findByPk(userId);
 
@@ -134,13 +182,16 @@ class AuthService {
     return { message: 'Password changed successfully' };
   }
 
-  async getAllUsers(options = {}) {
+  async getAllUsers(options = {}, currentUserId = null, currentUserRole = null) {
     const { page = 1, limit = 10, role, is_active } = options;
     const offset = (page - 1) * limit;
     const where = {};
 
     if (role) where.role = role;
     if (is_active !== undefined) where.is_active = is_active === 'true';
+    if (currentUserId && currentUserRole === ROLES.OWNER) {
+      where.owner_id = currentUserId;
+    }
 
     const { count, rows } = await User.scope('all').findAndCountAll({
       where,
@@ -151,32 +202,20 @@ class AuthService {
     });
 
     const userIds = rows.map((user) => user.id);
-    const [staffCounts, managedHallCounts] = await Promise.all([
-      userIds.length
-        ? Staff.findAll({
-            where: { created_by: userIds },
-            attributes: ['created_by', [require('sequelize').fn('COUNT', require('sequelize').col('id')), 'staff_count']],
-            group: ['created_by'],
-            raw: true
-          })
-        : [],
-      userIds.length
-        ? Hall.findAll({
+    const managedHallCounts = userIds.length
+      ? await Hall.findAll({
           where: { manager_id: userIds },
           attributes: ['manager_id', [require('sequelize').fn('COUNT', require('sequelize').col('id')), 'managed_properties_count']],
           group: ['manager_id'],
           raw: true
         })
-        : []
-    ]);
+      : [];
 
-    const staffCountMap = new Map(staffCounts.map((item) => [Number(item.created_by), Number(item.staff_count)]));
     const managedHallMap = new Map(managedHallCounts.map((item) => [Number(item.manager_id), Number(item.managed_properties_count)]));
     const users = rows.map((user) => {
       const value = user.toJSON();
       return {
         ...value,
-        staff_count: staffCountMap.get(user.id) || 0,
         managed_halls_count: managedHallMap.get(user.id) || 0
       };
     });
@@ -198,17 +237,33 @@ class AuthService {
       throw new AppError('User not found', 404);
     }
 
-    if (user.role === ROLES.OWNER) {
-      throw new AppError('Owner account cannot be edited from this screen', 403);
+    const requestingUser = adminUserId ? await User.scope('all').findByPk(adminUserId) : null;
+    if (!requestingUser) {
+      throw new AppError('Authentication required to update user', 401);
+    }
+
+    if (requestingUser.role === ROLES.OWNER) {
+      if (user.role !== ROLES.MANAGER || user.owner_id !== requestingUser.id) {
+        throw new AppError('Owner can only update their own managers', 403);
+      }
+      if (updateData.role && updateData.role !== user.role) {
+        throw new AppError('Only admin can change user roles', 403);
+      }
     }
 
     const safeUpdateData = {
       name: updateData.name,
       email: updateData.email,
-      phone: updateData.phone
+      phone: updateData.phone,
+      role: updateData.role
     };
 
     Object.keys(safeUpdateData).forEach((key) => safeUpdateData[key] === undefined && delete safeUpdateData[key]);
+
+    if (requestingUser.role === ROLES.ADMIN && safeUpdateData.role === ROLES.OWNER && user.owner_id) {
+      safeUpdateData.owner_id = null;
+    }
+
     await user.update(safeUpdateData);
 
     await this.createAuditLog(
@@ -229,8 +284,15 @@ class AuthService {
       throw new AppError('User not found', 404);
     }
 
-    if (user.role === ROLES.OWNER) {
-      throw new AppError('Owner password cannot be reset from this screen', 403);
+    const requestingUser = adminUserId ? await User.scope('all').findByPk(adminUserId) : null;
+    if (!requestingUser) {
+      throw new AppError('Authentication required', 401);
+    }
+
+    if (requestingUser.role === ROLES.OWNER) {
+      if (user.role !== ROLES.MANAGER || user.owner_id !== requestingUser.id) {
+        throw new AppError('Owner can only reset passwords of their own managers', 403);
+      }
     }
 
     user.password = newPassword;
@@ -254,8 +316,19 @@ class AuthService {
       throw new AppError('User not found', 404);
     }
 
-    if (user.role === ROLES.OWNER) {
-      throw new AppError('Cannot deactivate owner', 403);
+    const requestingUser = adminUserId ? await User.scope('all').findByPk(adminUserId) : null;
+    if (!requestingUser) {
+      throw new AppError('Authentication required', 401);
+    }
+
+    if (requestingUser.id === user.id) {
+      throw new AppError('Cannot deactivate your own account', 403);
+    }
+
+    if (requestingUser.role === ROLES.OWNER) {
+      if (user.role !== ROLES.MANAGER || user.owner_id !== requestingUser.id) {
+        throw new AppError('Owner can only manage their own managers', 403);
+      }
     }
 
     const nextStatus = !user.is_active;
@@ -269,7 +342,8 @@ class AuthService {
       { now_active: nextStatus }
     );
 
-    return { message: `Manager ${nextStatus ? 'activated' : 'deactivated'} successfully` };
+    const roleLabel = user.role === ROLES.ADMIN ? 'Admin' : 'User';
+    return { message: `${roleLabel} ${nextStatus ? 'activated' : 'deactivated'} successfully` };
   }
 
   async deleteUser(userId, adminUserId = null) {
@@ -279,8 +353,19 @@ class AuthService {
       throw new AppError('User not found', 404);
     }
 
-    if (user.role === ROLES.OWNER) {
-      throw new AppError('Cannot delete owner', 403);
+    const requestingUser = adminUserId ? await User.scope('all').findByPk(adminUserId) : null;
+    if (!requestingUser) {
+      throw new AppError('Authentication required', 401);
+    }
+
+    if (requestingUser.id === user.id) {
+      throw new AppError('Cannot delete your own account', 403);
+    }
+
+    if (requestingUser.role === ROLES.OWNER) {
+      if (user.role !== ROLES.MANAGER || user.owner_id !== requestingUser.id) {
+        throw new AppError('Owner can only delete their own managers', 403);
+      }
     }
 
     const userData = { email: user.email, name: user.name, role: user.role };
@@ -294,7 +379,8 @@ class AuthService {
       userData
     );
 
-    return { message: 'Manager deleted successfully' };
+    const roleLabel = user.role === ROLES.ADMIN ? 'Admin' : 'User';
+    return { message: `${roleLabel} deleted successfully` };
   }
 
   async refresh(refreshToken) {
@@ -319,6 +405,12 @@ class AuthService {
 
     if (!user.is_active) {
       throw new AppError('Account is deactivated', 401);
+    }
+
+    const normalizedRole = normalizeRole(user.role);
+    if (normalizedRole !== user.role) {
+      user.role = normalizedRole;
+      await user.save();
     }
 
     const token = generateToken(user.id, user.role, user.token_version);

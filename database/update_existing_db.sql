@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   password VARCHAR(255) NOT NULL,
   name VARCHAR(255) NOT NULL,
   phone VARCHAR(20) NULL,
-  role ENUM('super_admin', 'hall_owner', 'staff') NOT NULL DEFAULT 'staff',
+  role ENUM('owner', 'manager', 'admin') NOT NULL DEFAULT 'manager',
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   deleted_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -45,12 +45,15 @@ CREATE TABLE IF NOT EXISTS bookings (
   customer_name VARCHAR(255) NOT NULL,
   host_name VARCHAR(255) NULL,
   phone VARCHAR(20) NOT NULL,
+  email VARCHAR(255) DEFAULT NULL,
   address TEXT NULL,
   event_date DATE NOT NULL,
-  event_type ENUM('day', 'night') NOT NULL,
+  event_type ENUM('day', 'night') NULL,
   event_time TIME NULL,
+  event_start_time TIME NOT NULL,
+  event_end_time TIME NOT NULL,
   guest_count INT NOT NULL DEFAULT 0,
-  status ENUM('pending', 'confirmed', 'completed', 'cancelled') NOT NULL DEFAULT 'pending',
+  status ENUM('pending', 'completed', 'cancelled') NOT NULL DEFAULT 'pending',
   notes TEXT NULL,
   total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   advance_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
@@ -86,11 +89,9 @@ CREATE TABLE IF NOT EXISTS payments (
   id INT AUTO_INCREMENT PRIMARY KEY,
   booking_id INT NOT NULL,
   amount DECIMAL(12,2) NOT NULL,
-  payment_type ENUM('advance', 'partial', 'final', 'refund') NOT NULL,
+  payment_type ENUM('advance', 'partial', 'returned_money') NOT NULL,
   payment_method ENUM('cash', 'bank_transfer', 'card', 'other') NOT NULL DEFAULT 'cash',
   payment_date DATE NOT NULL,
-  reference_number VARCHAR(100) NULL,
-  notes TEXT NULL,
   created_by INT NOT NULL,
   deleted_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -149,20 +150,20 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS phone VARCHAR(20) NULL AFTER name,
-  ADD COLUMN IF NOT EXISTS role ENUM('super_admin', 'hall_owner', 'staff') NOT NULL DEFAULT 'staff' AFTER phone,
+  ADD COLUMN IF NOT EXISTS role ENUM('owner', 'manager', 'admin') NOT NULL DEFAULT 'manager' AFTER phone,
   ADD COLUMN IF NOT EXISTS is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER role,
   ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 0 AFTER is_active,
-  ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL AFTER token_version,
+  ADD COLUMN IF NOT EXISTS created_by INT NULL AFTER token_version,
+  ADD COLUMN IF NOT EXISTS owner_id INT NULL AFTER created_by,
+  ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL AFTER owner_id,
   ADD COLUMN IF NOT EXISTS created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP AFTER deleted_at,
   ADD COLUMN IF NOT EXISTS updated_at DATETIME NULL AFTER created_at;
 
-ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS super_admin_guard TINYINT GENERATED ALWAYS AS (
-    CASE
-      WHEN role = 'super_admin' AND deleted_at IS NULL THEN 1
-      ELSE NULL
-    END
-  ) STORED;
+UPDATE users u
+SET u.owner_id = (
+  SELECT p.owner_id FROM properties p WHERE p.manager_id = u.id LIMIT 1
+)
+WHERE u.role = 'manager' AND u.owner_id IS NULL;
 
 ALTER TABLE halls
   ADD COLUMN IF NOT EXISTS location VARCHAR(500) NULL AFTER name,
@@ -178,10 +179,13 @@ ALTER TABLE halls
 ALTER TABLE bookings
   ADD COLUMN IF NOT EXISTS host_name VARCHAR(255) NULL AFTER customer_name,
   ADD COLUMN IF NOT EXISTS phone VARCHAR(20) NOT NULL DEFAULT '' AFTER host_name,
+  ADD COLUMN IF NOT EXISTS email VARCHAR(255) DEFAULT NULL AFTER phone,
   ADD COLUMN IF NOT EXISTS address TEXT NULL AFTER phone,
   ADD COLUMN IF NOT EXISTS event_time TIME NULL AFTER event_type,
-  ADD COLUMN IF NOT EXISTS guest_count INT NOT NULL DEFAULT 0 AFTER event_time,
-  ADD COLUMN IF NOT EXISTS status ENUM('pending', 'confirmed', 'completed', 'cancelled') NOT NULL DEFAULT 'pending' AFTER guest_count,
+  ADD COLUMN IF NOT EXISTS event_start_time TIME NULL AFTER event_time,
+  ADD COLUMN IF NOT EXISTS event_end_time TIME NULL AFTER event_start_time,
+  ADD COLUMN IF NOT EXISTS guest_count INT NOT NULL DEFAULT 0 AFTER event_end_time,
+  ADD COLUMN IF NOT EXISTS status ENUM('pending', 'completed', 'cancelled') NOT NULL DEFAULT 'pending' AFTER guest_count,
   ADD COLUMN IF NOT EXISTS notes TEXT NULL AFTER status,
   ADD COLUMN IF NOT EXISTS total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER notes,
   ADD COLUMN IF NOT EXISTS advance_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER total_amount,
@@ -191,15 +195,22 @@ ALTER TABLE bookings
   ADD COLUMN IF NOT EXISTS created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP AFTER deleted_at,
   ADD COLUMN IF NOT EXISTS updated_at DATETIME NULL AFTER created_at;
 
+UPDATE bookings
+SET event_start_time = COALESCE(event_start_time, event_time, CASE WHEN event_type = 'night' THEN '19:00:00' ELSE '09:00:00' END),
+    event_end_time = COALESCE(event_end_time, CASE WHEN event_type = 'night' THEN '23:59:00' ELSE '18:00:00' END)
+WHERE event_start_time IS NULL OR event_end_time IS NULL;
+
+ALTER TABLE bookings
+  MODIFY event_start_time TIME NOT NULL,
+  MODIFY event_end_time TIME NOT NULL;
+
 ALTER TABLE booking_items
   ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL AFTER total_price,
   ADD COLUMN IF NOT EXISTS created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP AFTER deleted_at,
   ADD COLUMN IF NOT EXISTS updated_at DATETIME NULL AFTER created_at;
 
 ALTER TABLE payments
-  ADD COLUMN IF NOT EXISTS reference_number VARCHAR(100) NULL AFTER payment_date,
-  ADD COLUMN IF NOT EXISTS notes TEXT NULL AFTER reference_number,
-  ADD COLUMN IF NOT EXISTS created_by INT NOT NULL DEFAULT 1 AFTER notes,
+  ADD COLUMN IF NOT EXISTS created_by INT NOT NULL DEFAULT 1 AFTER payment_date,
   ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL AFTER created_by,
   ADD COLUMN IF NOT EXISTS created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP AFTER deleted_at,
   ADD COLUMN IF NOT EXISTS updated_at DATETIME NULL AFTER created_at;
@@ -276,11 +287,37 @@ BEGIN
 END $$
 DELIMITER ;
 
-CALL ensure_index('users', 'uq_users_single_super_admin', 'CREATE UNIQUE INDEX uq_users_single_super_admin ON users(super_admin_guard)');
-
 CALL ensure_index('users', 'idx_users_role', 'CREATE INDEX idx_users_role ON users(role)');
 CALL ensure_index('users', 'idx_users_is_active', 'CREATE INDEX idx_users_is_active ON users(is_active)');
+CALL ensure_index('users', 'idx_users_created_by', 'CREATE INDEX idx_users_created_by ON users(created_by)');
+CALL ensure_index('users', 'idx_users_owner_id', 'CREATE INDEX idx_users_owner_id ON users(owner_id)');
 CALL ensure_index('users', 'idx_users_deleted_at', 'CREATE INDEX idx_users_deleted_at ON users(deleted_at)');
+
+DROP PROCEDURE IF EXISTS ensure_fk;
+DELIMITER $$
+CREATE PROCEDURE ensure_fk(
+  IN p_table VARCHAR(64),
+  IN p_fk_name VARCHAR(64),
+  IN p_fk_sql TEXT
+)
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM information_schema.table_constraints
+    WHERE table_schema = DATABASE()
+      AND table_name = p_table
+      AND constraint_name = p_fk_name
+  ) THEN
+    SET @fk_sql = p_fk_sql;
+    PREPARE stmt FROM @fk_sql;
+    EXECUTE stmt;
+    DEALLOCATE PREPARE stmt;
+  END IF;
+END $$
+DELIMITER ;
+
+CALL ensure_fk('users', 'fk_users_created_by', 'ALTER TABLE users ADD CONSTRAINT fk_users_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL');
+CALL ensure_fk('users', 'fk_users_owner', 'ALTER TABLE users ADD CONSTRAINT fk_users_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL');
 
 CALL ensure_index('halls', 'idx_halls_type', 'CREATE INDEX idx_halls_type ON halls(type)');
 CALL ensure_index('halls', 'idx_halls_is_active', 'CREATE INDEX idx_halls_is_active ON halls(is_active)');
@@ -323,9 +360,9 @@ DROP PROCEDURE IF EXISTS ensure_index;
 
 INSERT INTO users (id, email, password, name, phone, role, is_active, created_at, updated_at)
 VALUES
-  (1, 'admin@weddinghall.com', '$2a$10$B9/eJp.ce1qHIPHkn/lqpuTfFGmkC1g6pwINzqYvRU7C4ia6RMug6', 'Super Admin', '+92-300-1234567', 'super_admin', 1, NOW(), NOW()),
-  (2, 'owner@weddinghall.com', '$2a$10$dSIV1JonZnsR4CXDFShJoeu110G69tNw.6WyuBW/YD0M55sToIBNu', 'Hall Owner', '+92-321-9876543', 'hall_owner', 1, NOW(), NOW()),
-  (3, 'staff@weddinghall.com', '$2a$10$Zw5hwdGGs0gvtFwmKqoX4OvDvSH4jXTxX6xyW7BULBwkt3zD4o1t.', 'Staff Member', '+92-345-1112233', 'staff', 1, NOW(), NOW())
+  (1, 'admin@weddinghall.com', '$2a$10$B9/eJp.ce1qHIPHkn/lqpuTfFGmkC1g6pwINzqYvRU7C4ia6RMug6', 'Super Admin', '+92-300-1234567', 'admin', 1, NOW(), NOW()),
+  (2, 'owner@weddinghall.com', '$2a$10$dSIV1JonZnsR4CXDFShJoeu110G69tNw.6WyuBW/YD0M55sToIBNu', 'Hall Owner', '+92-321-9876543', 'owner', 1, NOW(), NOW()),
+  (3, 'manager@weddinghall.com', '$2a$10$Zw5hwdGGs0gvtFwmKqoX4OvDvSH4jXTxX6xyW7BULBwkt3zD4o1t.', 'Manager', '+92-345-1112233', 'manager', 1, NOW(), NOW())
 ON DUPLICATE KEY UPDATE
   password = VALUES(password),
   name = VALUES(name),
@@ -360,7 +397,7 @@ LEFT JOIN (
 ) bi ON bi.booking_id = b.id
 LEFT JOIN (
   SELECT booking_id,
-         COALESCE(SUM(CASE WHEN payment_type = 'refund' THEN -amount ELSE amount END), 0) AS paid_total
+         COALESCE(SUM(CASE WHEN payment_type = 'returned_money' THEN -amount ELSE amount END), 0) AS paid_total
   FROM payments
   WHERE deleted_at IS NULL
   GROUP BY booking_id
@@ -371,6 +408,21 @@ SET
   b.remaining_amount = GREATEST(COALESCE(bi.items_total, 0) - COALESCE(p.paid_total, 0), 0),
   b.updated_at = NOW()
 WHERE b.deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS settings (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  `key` VARCHAR(255) NOT NULL UNIQUE,
+  value TEXT NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_settings_key (`key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO settings (`key`, value) VALUES ('buffer_time_minutes', '0')
+ON DUPLICATE KEY UPDATE value = VALUES(value);
+
+ALTER TABLE staff
+  ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL DEFAULT NULL AFTER status,
+  ADD INDEX IF NOT EXISTS idx_staff_deleted_at (deleted_at);
 
 -- Super admin API notes
 -- /api/auth/users

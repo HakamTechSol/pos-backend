@@ -1,6 +1,6 @@
-const { sequelize } = require('./config/database');
+const { sequelize } = require('../config/database');
 const bcrypt = require('bcryptjs');
-const User = require('./models/User');
+const User = require('../models/User');
 
 async function setupAdmin() {
   try {
@@ -12,8 +12,8 @@ async function setupAdmin() {
     const hash = await bcrypt.hash(password, 10);
     console.log('Generated password hash:', hash);
 
-    // Delete existing admin
-    await User.destroy({ where: { email: 'admin@weddinghall.com' } });
+    // Delete existing admin (hard delete so email can be reused)
+    await User.scope('all').destroy({ where: { email: 'admin@weddinghall.com' }, force: true });
     console.log('Deleted existing admin');
 
     // Create new admin
@@ -22,14 +22,14 @@ async function setupAdmin() {
       password: password, // Will be hashed by model's beforeCreate hook
       name: 'Super Admin',
       phone: '+92-300-1234567',
-      role: 'super_admin',
+      role: 'admin',
       is_active: true
     });
 
     console.log('Admin created:', admin.email);
 
     // Verify
-    const verify = await User.findOne({ where: { email: 'admin@weddinghall.com' } });
+    const verify = await User.scope('all').findOne({ where: { email: 'admin@weddinghall.com' } });
     console.log('Password in DB:', verify.password);
 
     // Test password comparison

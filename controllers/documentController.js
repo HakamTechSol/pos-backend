@@ -2,21 +2,18 @@ const documentService = require('../services/documentService');
 const { logActivity } = require('../middleware/logger');
 const path = require('path');
 
+const sendPDF = (res, stream, fileName) => {
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  stream.pipe(res);
+};
+
 class DocumentController {
   async generateAgreement(req, res, next) {
     try {
-      const document = await documentService.generateDocument('agreement', req.params.bookingId, req.user.id);
-      await logActivity(req, 'generate', 'document', document.id, null, { type: 'agreement', booking_id: req.params.bookingId });
-      
-      res.json({
-        success: true,
-        message: 'Agreement generated successfully',
-        data: {
-          id: document.id,
-          document_type: document.document_type,
-          path: `/api/documents/${document.id}/download`
-        }
-      });
+      const { stream, fileName } = await documentService.generateDocument('agreement', req.params.bookingId, req.user.id);
+      await logActivity(req, 'generate', 'document', null, null, { type: 'agreement', booking_id: req.params.bookingId });
+      sendPDF(res, stream, fileName);
     } catch (error) {
       next(error);
     }
@@ -24,18 +21,9 @@ class DocumentController {
 
   async generateReceipt(req, res, next) {
     try {
-      const document = await documentService.generateDocument('receipt', req.params.paymentId, req.user.id);
-      await logActivity(req, 'generate', 'document', document.id, null, { type: 'receipt', payment_id: req.params.paymentId });
-      
-      res.json({
-        success: true,
-        message: 'Receipt generated successfully',
-        data: {
-          id: document.id,
-          document_type: document.document_type,
-          path: `/api/documents/${document.id}/download`
-        }
-      });
+      const { stream, fileName } = await documentService.generateDocument('receipt', req.params.paymentId, req.user.id);
+      await logActivity(req, 'generate', 'document', null, null, { type: 'receipt', payment_id: req.params.paymentId });
+      sendPDF(res, stream, fileName);
     } catch (error) {
       next(error);
     }
@@ -43,18 +31,9 @@ class DocumentController {
 
   async generateInvoice(req, res, next) {
     try {
-      const document = await documentService.generateDocument('invoice', req.params.bookingId, req.user.id);
-      await logActivity(req, 'generate', 'document', document.id, null, { type: 'invoice', booking_id: req.params.bookingId });
-      
-      res.json({
-        success: true,
-        message: 'Invoice generated successfully',
-        data: {
-          id: document.id,
-          document_type: document.document_type,
-          path: `/api/documents/${document.id}/download`
-        }
-      });
+      const { stream, fileName } = await documentService.generateDocument('invoice', req.params.bookingId, req.user.id);
+      await logActivity(req, 'generate', 'document', null, null, { type: 'invoice', booking_id: req.params.bookingId });
+      sendPDF(res, stream, fileName);
     } catch (error) {
       next(error);
     }

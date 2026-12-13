@@ -22,8 +22,8 @@ class EventSubscriber {
       }
     });
 
-    eventBus.on('payment:added', ({ payment, bookingId, userId }) => {
-      socketEmitter.broadcastPaymentAdded(payment, bookingId, null, userId);
+    eventBus.on('payment:added', ({ payment, bookingId, userId, hall }) => {
+      socketEmitter.broadcastPaymentAdded(payment, bookingId, hall?.id || null, hall?.owner_id || userId);
     });
 
     eventBus.on('payment:deleted', ({ paymentId, bookingId, userId }) => {

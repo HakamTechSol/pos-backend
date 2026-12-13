@@ -28,7 +28,7 @@ class BookingReminderService {
       where: {
         event_date: { [Op.between]: [today, sevenDaysFromNow] },
         remaining_amount: { [Op.gt]: 0 },
-        status: { [Op.in]: ['pending', 'confirmed'] }
+        status: { [Op.in]: ['pending'] }
       },
       include: [
         { model: Hall, as: 'hall', attributes: ['id', 'name', 'owner_id', 'manager_id'] }
@@ -58,7 +58,7 @@ class BookingReminderService {
         event_date: {
           [Op.between]: [tomorrow, dayAfter]
         },
-        status: { [Op.in]: ['pending', 'confirmed'] }
+        status: { [Op.in]: ['pending'] }
       },
       include: [
         { model: Hall, as: 'hall', attributes: ['id', 'name', 'owner_id', 'manager_id'] }

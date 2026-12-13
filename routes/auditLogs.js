@@ -2,9 +2,9 @@ const express = require('express');
 const router = express.Router();
 const auditLogController = require('../controllers/auditLogController');
 const { authenticate } = require('../middleware/auth');
-const { requireOwner } = require('../middleware/roleCheck');
+const { requireOwnerOrManager } = require('../middleware/roleCheck');
 
-router.use(authenticate, requireOwner);
+router.use(authenticate, requireOwnerOrManager);
 
 router.get('/', auditLogController.getAllLogs);
 router.get('/recent', auditLogController.getRecentActivity);

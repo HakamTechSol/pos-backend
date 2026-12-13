@@ -1,5 +1,4 @@
 const hallService = require('../services/hallService');
-const { logActivity } = require('../middleware/logger');
 
 class HallController {
   async getAllHalls(req, res, next) {
@@ -31,8 +30,6 @@ class HallController {
   async createHall(req, res, next) {
     try {
       const hall = await hallService.createHall(req.body, req.user.id);
-      await logActivity(req, 'create', 'hall', hall.id);
-      
       res.status(201).json({
         success: true,
         message: 'Hall created successfully',
@@ -46,8 +43,6 @@ class HallController {
   async updateHall(req, res, next) {
     try {
       const hall = await hallService.updateHall(req.params.id, req.body, req.user.id, req.user.role);
-      await logActivity(req, 'update', 'hall', hall.id);
-      
       res.json({
         success: true,
         message: 'Hall updated successfully',
@@ -61,8 +56,6 @@ class HallController {
   async deleteHall(req, res, next) {
     try {
       const result = await hallService.deleteHall(req.params.id, req.user.id, req.user.role);
-      await logActivity(req, 'delete', 'hall', req.params.id);
-      
       res.json({
         success: true,
         message: result.message
@@ -75,7 +68,7 @@ class HallController {
   async checkAvailability(req, res, next) {
     try {
       const { date } = req.query;
-      const result = await hallService.checkAvailability(req.params.id, date);
+      const result = await hallService.checkAvailability(req.params.id, date, req.user.id, req.user.role);
       
       res.json({
         success: true,

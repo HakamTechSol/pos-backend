@@ -27,6 +27,7 @@ const searchRoutes = require('./routes/search');
 const auditLogRoutes = require('./routes/auditLogs');
 const reportRoutes = require('./routes/reports');
 const staffRoutes = require('./routes/staff');
+const settingsRoutes = require('./routes/settings');
 
 const app = express();
 const server = http.createServer(app);
@@ -77,7 +78,7 @@ const paymentLimiter = rateLimit({
 
 const uploadLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,
-  max: 10,
+  max: 60,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, message: 'Too many upload requests' }
@@ -159,6 +160,8 @@ app.use('/api/search', searchRoutes);
 app.use('/api/audit-logs', auditLogRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/staff', staffRoutes);
+app.use('/api/settings', settingsRoutes);
+app.use('/api/services', require('./routes/services'));
 
 app.use(notFoundHandler);
 app.use(errorHandler);
@@ -169,11 +172,9 @@ const startServer = async () => {
   try {
     await testConnection();
     await migrateLegacySchema(sequelize);
-    await sequelize.sync();
-    console.log('Database synchronized');
 
     server.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
+      bookingReminderService.start();
     });
   } catch (error) {
     logger.error('Failed to start server:', error);

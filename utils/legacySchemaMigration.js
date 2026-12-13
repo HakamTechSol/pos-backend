@@ -46,35 +46,79 @@ async function ensureLegacyUsersMatchCurrentRoles(sequelize) {
     return;
   }
 
-  await sequelize.query(
-    "ALTER TABLE users MODIFY COLUMN role ENUM('super_admin', 'hall_owner', 'staff', 'owner', 'manager') NOT NULL DEFAULT 'manager'"
-  );
-
-  const users = await sequelize.query(
-    'SELECT id, role FROM users WHERE deleted_at IS NULL OR deleted_at IS NOT NULL ORDER BY id ASC',
+  const [column] = await sequelize.query(
+    "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'role'",
     { type: QueryTypes.SELECT }
   );
 
-  if (!users.length) {
-    return;
+  const currentEnum = column ? column.COLUMN_TYPE : '';
+
+  // Capture legacy role assignments BEFORE changing the enum, so they can be restored.
+  const legacyMap = { admin: [], owner: [], manager: [] };
+  if (!currentEnum.includes("'admin'")) {
+    const users = await sequelize.query(
+      'SELECT id, role FROM users ORDER BY id ASC',
+      { type: QueryTypes.SELECT }
+    );
+
+    users.forEach((user) => {
+      const target = { super_admin: 'admin', hall_owner: 'owner', staff: 'manager' }[user.role];
+      if (target) {
+        legacyMap[target].push(user.id);
+      }
+    });
+  } else {
+    const users = await sequelize.query(
+      "SELECT id, role FROM users WHERE role IN ('super_admin', 'hall_owner', 'staff') ORDER BY id ASC",
+      { type: QueryTypes.SELECT }
+    );
+
+    users.forEach((user) => {
+      const target = { super_admin: 'admin', hall_owner: 'owner', staff: 'manager' }[user.role];
+      if (target) {
+        legacyMap[target].push(user.id);
+      }
+    });
   }
 
-  const hasCurrentRoles = users.every((user) => ['owner', 'manager'].includes(user.role));
-  if (hasCurrentRoles) {
-    return;
-  }
-
-  const hallOwner = users.find((user) => user.role === 'hall_owner');
-  const existingOwner = users.find((user) => user.role === 'owner');
-  const superAdmin = users.find((user) => user.role === 'super_admin');
-  const chosenOwner = existingOwner || hallOwner || superAdmin || users[0];
-
+  // Always use the current role set. This must come before any data update that
+  // uses 'admin', otherwise MySQL truncates 'admin' to '' in non-strict mode.
   await sequelize.query(
-    'UPDATE users SET role = CASE WHEN id = ? THEN \'owner\' ELSE \'manager\' END',
-    { replacements: [chosenOwner.id] }
+    "ALTER TABLE users MODIFY COLUMN role ENUM('owner', 'manager', 'admin') NOT NULL DEFAULT 'manager'"
   );
 
-  logger.info(`Normalized legacy user roles. Owner user id: ${chosenOwner.id}`);
+  // Restore mapped legacy roles that were converted to empty string by the ALTER.
+  for (const [target, ids] of Object.entries(legacyMap)) {
+    if (ids.length) {
+      const placeholders = ids.map(() => '?').join(',');
+      await sequelize.query(`UPDATE users SET role = ? WHERE id IN (${placeholders})`, {
+        replacements: [target, ...ids]
+      });
+    }
+  }
+
+  // Recover any leftover empty roles (damage from older migration versions).
+  const emptyRoleIds = await sequelize.query(
+    "SELECT id FROM users WHERE role = ''",
+    { type: QueryTypes.SELECT }
+  );
+
+  if (emptyRoleIds.length) {
+    const [owner] = await sequelize.query(
+      "SELECT id FROM users WHERE role = 'owner' ORDER BY id ASC LIMIT 1",
+      { type: QueryTypes.SELECT }
+    );
+
+    if (emptyRoleIds.length === 1 && !owner) {
+      await sequelize.query('UPDATE users SET role = ? WHERE id = ?', {
+        replacements: ['owner', emptyRoleIds[0].id]
+      });
+    } else {
+      await sequelize.query("UPDATE users SET role = 'manager' WHERE role = ''");
+    }
+  }
+
+  logger.info('Legacy user roles normalized to current role set');
 }
 
 async function backfillHallOwnership(sequelize) {

@@ -10,7 +10,8 @@ class AuditLogController {
         action: req.query.action,
         entity_type: req.query.entity_type,
         from_date: req.query.from_date,
-        to_date: req.query.to_date
+        to_date: req.query.to_date,
+        user: req.user
       };
 
       const result = await auditLogService.getAllLogs(options);
@@ -32,7 +33,8 @@ class AuditLogController {
         page: req.query.page,
         limit: req.query.limit,
         from_date: req.query.from_date,
-        to_date: req.query.to_date
+        to_date: req.query.to_date,
+        user: req.user
       };
 
       const result = await auditLogService.getLogsByUser(userId, options);
@@ -50,7 +52,7 @@ class AuditLogController {
   async getLogsByEntity(req, res, next) {
     try {
       const { entityType, entityId } = req.params;
-      const logs = await auditLogService.getLogsByEntity(entityType, entityId);
+      const logs = await auditLogService.getLogsByEntity(entityType, entityId, req.user);
 
       res.json({
         success: true,
@@ -64,7 +66,7 @@ class AuditLogController {
   async getRecentActivity(req, res, next) {
     try {
       const { limit = 20 } = req.query;
-      const logs = await auditLogService.getRecentActivity(limit);
+      const logs = await auditLogService.getRecentActivity(req.user, limit);
 
       res.json({
         success: true,
@@ -77,40 +79,18 @@ class AuditLogController {
 
   async getActivityStats(req, res, next) {
     try {
-      const { days = 7 } = req.query;
-      const startDate = new Date();
-      startDate.setDate(startDate.getDate() - parseInt(days));
-
-      const { User } = require('../models');
-
-      const totalLogs = await auditLogService.getAllLogs({ from_date: startDate });
-      const uniqueUsers = new Set(totalLogs.logs.map(log => log.user_id));
-
-      const actionStats = {};
-      totalLogs.logs.forEach(log => {
-        actionStats[log.action] = (actionStats[log.action] || 0) + 1;
+      const result = await auditLogService.getActivityStats({
+        days: req.query.days,
+        from_date: req.query.from_date,
+        to_date: req.query.to_date,
+        action: req.query.action,
+        entity_type: req.query.entity_type,
+        user: req.user
       });
-
-      const topUsers = {};
-      totalLogs.logs.forEach(log => {
-        const userName = log.user?.name || 'Unknown';
-        topUsers[userName] = (topUsers[userName] || 0) + 1;
-      });
-
-      const sortedTopUsers = Object.entries(topUsers)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 5)
-        .map(([name, count]) => ({ name, count }));
 
       res.json({
         success: true,
-        data: {
-          total_activities: totalLogs.logs.length,
-          unique_users: uniqueUsers.size,
-          action_breakdown: actionStats,
-          top_users: sortedTopUsers,
-          period_days: parseInt(days)
-        }
+        data: result
       });
     } catch (error) {
       next(error);
